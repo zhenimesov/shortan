@@ -23,7 +23,8 @@ const plural = n => L ? `аптасына ${n} аулау` : `${n} ${n % 10 === 
 const kg = w => w ? `${String(w).replace('.', ',')} кг` : '', demoTag = d => d ? `<span class="tag demo">${t('example')}</span>` : '', okTag = x => x.ok === 0 ? `<span class="tag wait">${t('waiting')}</span>` : x.ok === -1 ? `<span class="tag no">${t('rejected')}</span>` : '', isMod = () => me?.role === 'admin' || me?.role === 'mod';
 
 // ---------- карта ----------
-const map = window.LL = window.L.map('map', { zoomControl: false, minZoom: 4, preferCanvas: true, worldCopyJump: true }).setView(from.ll, 8), LF = window.L;
+const LF = window.L, finger = matchMedia('(pointer:coarse)').matches; if (finger) LF.Draggable.mergeOptions({ clickTolerance: 8 }); // палец дрожит: это ещё касание, а не сдвиг
+const map = window.LL = LF.map('map', { zoomControl: false, minZoom: 4, preferCanvas: true, renderer: LF.canvas({ tolerance: finger ? 7 : 2 }), worldCopyJump: true, tapHold: false }).setView(from.ll, 8);
 LF.control.zoom({ position: 'topright' }).addTo(map);
 LF.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, className: 'tiles', attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }).addTo(map);
 const waters = LF.layerGroup().addTo(map), marks = LF.layerGroup().addTo(map), extra = LF.layerGroup().addTo(map);
@@ -34,7 +35,7 @@ function draw() {
     if (filter && !(p.s?.fish || []).includes(filter)) continue;
     if (st === 'none') {
       if (p.x || p.us) LF.marker([p.la, p.lo], { icon: icon(p, 'none', .95), title: nm(p) }).on('click', () => go('place/' + p.id)).addTo(marks);
-      else if (z >= 9 || (z >= 7 && p.a > 3) || (z >= 5 && p.a > 120)) LF.circleMarker([p.la, p.lo], { radius: z >= 9 ? 6 : 4.5, color: '#fff', weight: 1.5, fillColor: '#3f7f95', fillOpacity: .95, bubblingMouseEvents: false }).bindTooltip(esc(nm(p)), { direction: 'top' }).on('click', e => pick ? map.fire('click', { latlng: e.latlng }) : go('place/' + p.id)).addTo(waters);
+      else if (z >= 9 || (z >= 7 && p.a > 3) || (z >= 5 && p.a > 120)) LF.circleMarker([p.la, p.lo], { radius: z >= 9 ? 6 : 4.5, color: '#fff', weight: 1.5, fillColor: '#3f7f95', fillOpacity: .95, bubblingMouseEvents: false }).bindTooltip(esc(nm(p)), { direction: 'top' }).on('click', () => pick || go('place/' + p.id)).addTo(waters);
     } else LF.marker([p.la, p.lo], { icon: icon(p, st, .45 + .55 * p.s.fresh), zIndexOffset: st === 'bite' ? 500 : 200, title: `${nm(p)}: ${t(st)}`, alt: `${nm(p)}: ${t(st)}` }).on('click', () => go('place/' + p.id)).addTo(marks);
   }
 }
@@ -42,19 +43,44 @@ const icon = (p, st, o) => { const s = st === 'bite' ? 58 : 40, nmS = esc(nm(p).
 // Точку ставим в видимую часть карты: слева панель, а на телефоне снизу шторка
 const phone = matchMedia('(max-width:860px)');
 function focus(ll, z) { const s = map.getSize(), p = map.project(ll, z), d = phone.matches ? [0, (SH.y ? innerHeight - SH.y : s.y * .5) / 2 - 40] : [-240, 0]; map.setView(map.unproject(p.add(d), z), z, { animate: false }); }
-map.on('moveend zoomend', draw); map.on('click', e => { if (pick) { const f = pick; pick = null; $('#pick').hidden = true; document.body.classList.remove('picking'); f([+e.latlng.lat.toFixed(5), +e.latlng.lng.toFixed(5)]); } else tapHere(e.latlng); });
-// Нажал на карту: сразу «я тут ловил». Если рядом известный водоём, предлагаем и его
+map.on('moveend zoomend', draw);
+// Короткое касание карты ничего не предлагает. Удержал: «я тут ловил». Два касания: ближе; второе вести вниз или вверх: ближе или дальше
+{ const el = map.getContainer(), off = '.leaflet-control,.leaflet-popup'; let p = null, tap = null, z = null, tm = 0, et = 0, raf = 0, moving = false, movedAt = 0, eat = false, mouse = true;
+  const free = () => { clearTimeout(tm); tm = 0; }, on = (n, f, o = true) => el.addEventListener(n, f, o);
+  const hold = pt => { free(); if (p) { p.held = eat = true; map.dragging.disable(); } navigator.vibrate?.(12); tapHere(map.containerPointToLatLng(pt)); };
+  const center = k => map.unproject(map.project(z.ll, k).subtract(z.pt.subtract(map.getSize().divideBy(2))), k);
+  map.on('movestart', () => { moving = true; free(); }).on('zoomstart', free).on('moveend', () => { moving = false; movedAt = Date.now(); });
+  on('pointerdown', e => { if (!e.isPrimary) { free(); tap = null; if (p) p.many = true; return; }
+    clearTimeout(et); free(); mouse = e.pointerType === 'mouse'; eat = false; p = null; if (e.button || e.target.closest(off)) { tap = null; return; }
+    const now = Date.now(), pt = map.mouseEventToContainerPoint(e); p = { id: e.pointerId, x: e.clientX, y: e.clientY, t: now }; eat = moving || now - movedAt < 150; // карта ещё едет: это остановка, а не выбор метки
+    if (!mouse && tap && now - tap.t < 300 && Math.hypot(p.x - tap.x, p.y - tap.y) < 40) { z = { pt: pick ? pinAt() : pt }; eat = true; tap = null; map.dragging.disable(); map.touchZoom.disable(); return; }
+    if (!pick && !e.target.closest('.leaflet-marker-icon')) tm = setTimeout(() => tm = setTimeout(hold, 40, pt), 460); }); // в два шага: если телефон подвис, сначала дойдёт отпускание пальца
+  addEventListener('pointermove', e => { if (!p || e.pointerId !== p.id) return; if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10) { p.far = true; free(); } if (!z) return;
+    if (!z.on) { if (Math.abs(e.clientY - p.y) < 6 || map._animatingZoom) return; Object.assign(z, { on: true, y: e.clientY, z0: map.getZoom(), ll: map.containerPointToLatLng(z.pt) }); map._moveStart(true, false); }
+    z.k = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), z.z0 + (e.clientY - z.y) / 110)); cancelAnimationFrame(raf); raf = requestAnimationFrame(() => z && map._move(center(z.k), z.k, { pinch: true, round: false })); });
+  const up = e => { if (!p || e.pointerId !== p.id) return; free(); const now = Date.now(), ok = e.type === 'pointerup';
+    tap = ok && !mouse && !z && !p.far && !p.held && !p.many && now - p.t < 250 ? { x: p.x, y: p.y, t: now } : null;
+    if (z) { cancelAnimationFrame(raf); if (z.on) { const k = map._limitZoom(z.k); map._animateZoom(center(k), k, true, map.options.zoomSnap); } else if (ok) map.setZoomAround(z.pt, map.getZoom() + 1); z = null; map.touchZoom.enable(); }
+    map.dragging.enable(); p = null; et = setTimeout(() => eat = false, 300); };
+  addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  on('touchstart', e => { if (z && e.cancelable) e.preventDefault(); }, { capture: true, passive: false }); // iOS: без лупы и системного зума
+  on('click', e => { if (eat && !e.target.closest('.leaflet-control')) { e.stopPropagation(); e.preventDefault(); } }); on('dblclick', e => { if (!mouse) e.stopPropagation(); });
+  on('contextmenu', e => { if (e.target.closest(off)) return; e.preventDefault(); e.stopPropagation(); if (!pick && !p?.held && !e.target.closest('.leaflet-marker-icon') && (mouse || tm)) hold(map.mouseEventToContainerPoint(e)); }); }
+// Если рядом известный водоём, предлагаем и его
 function near(ll) { let best = null, bd = Infinity; for (const p of places) { if (p.x) continue; const d = map.distance(ll, [p.la, p.lo]); if (d < 2000 + 1300 * Math.sqrt((p.a || 0) / Math.PI) && d < bd) { best = p; bd = d; } } return best; }
 function tapHere(at) {
   const ll = [+at.lat.toFixed(5), +at.lng.toFixed(5)], n = near(ll), el = document.createElement('div'); el.className = 'tap';
   el.innerHTML = `<b>${t('tapQ')}</b><button class="btn main" id="tn">${I('pin')}${t('tapNew')}</button>${n ? `<button class="btn ghost" id="tk"><span>${t('tapKnown')} ${esc(nm(n))}</span></button>` : ''}`;
   const phoneTop = phone.matches; LF.popup({ closeButton: false, minWidth: 210, maxWidth: 250, className: 'tapp', autoPanPaddingTopLeft: phoneTop ? [10, 78] : [490, 20], autoPanPaddingBottomRight: [10, 10] }).setLatLng(at).setContent(el).openOn(map);
   $('#tn', el).onclick = () => { map.closePopup(); placeForm(ll, n); }; if (n) $('#tk', el).onclick = () => { map.closePopup(); reportForm({ id: n.id, name: n.n, kk: n.k }); };
-  store.set('tapped', 1); $('#hint')?.remove();
+  store.set('held', 1); $('#hint')?.remove();
 }
 new ResizeObserver(() => map.invalidateSize()).observe($('#mapbox'));
 const legend = () => $('#legend').innerHTML = `<span><em class="lb">${fish('perch')}</em>${t('bite')}</span><span><em class="le">${bone()}</em>${t('empty')}</span><span><em class="dot"></em>${t('legendNone')}</span><small>${t('legendOld')}</small>`;
-function askPoint(f) { map.closePopup(); pick = f; closeM(); $('#pick').hidden = false; $('#pick').innerHTML = `<b>${t('tapMap')}</b><button class="btn ghost" id="pc">${t('cancel')}</button>`; $('#pc').onclick = () => { pick = null; $('#pick').hidden = true; document.body.classList.remove('picking'); }; document.body.classList.add('picking'); map.invalidateSize(); }
+// Точка на карте: метка стоит в середине, карту двигают под ней
+const pinAt = () => { const r = $('#pp').getBoundingClientRect(), m = map.getContainer().getBoundingClientRect(); return LF.point(r.left - m.left, r.top - m.top); };
+function endPick() { pick = null; $('#pick').hidden = true; document.body.classList.remove('picking'); }
+function askPoint(f) { map.closePopup(); pick = f; closeM(); $('#pick').hidden = false; $('#pick').innerHTML = `<b>${t('tapMap')}</b><i id="pp">${I('pin')}</i><div><button class="btn ghost" id="pc">${t('cancel')}</button><button class="btn main" id="po">${t('pickHere')}</button></div>`; $('#pc').onclick = endPick; $('#po').onclick = () => { map.stop(); const c = map.containerPointToLatLng(pinAt()).wrap(); endPick(); f([+c.lat.toFixed(5), +c.lng.toFixed(5)]); }; document.body.classList.add('picking'); map.invalidateSize(); }
 async function loadMap() { const j = await api('map'); places = j.places; byId = new Map(places.map(p => [p.id, p])); draw(); }
 
 // ---------- верх и вкладки ----------
@@ -82,7 +108,7 @@ async function home() {
   weather(from.ll);
   if (!from.name) $('#from').value = '';
   $('#from').onchange = e => { const c = e.target.value; if (c) return setFrom({ name: c, ll: CITY[c] }); if (!navigator.geolocation) return toast(t('geoNo')); navigator.geolocation.getCurrentPosition(g => setFrom({ name: '', ll: [+g.coords.latitude.toFixed(3), +g.coords.longitude.toFixed(3)] }), () => { toast(t('geoNo')); $('#from').value = from.name; }, { timeout: 12000 }); };
-  $('.toMap').onclick = () => SH.set('peek'); $('#chips').onclick = e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; store.set('fish', filter); $$('#chips button').forEach(x => x.setAttribute('aria-pressed', x === b)); draw(); today(); }; today();
+  $('.toMap').onclick = () => SH.slide('peek'); $('#chips').onclick = e => { const b = e.target.closest('button'); if (!b) return; filter = b.dataset.f; store.set('fish', filter); $$('#chips button').forEach(x => x.setAttribute('aria-pressed', x === b)); draw(); today(); }; today();
 }
 function setFrom(f) { from = f; store.set('from', f); focus(f.ll, 8); weather(f.ll); today(); }
 async function today() {
@@ -236,18 +262,25 @@ const pages = {
 };
 // ---------- телефон: на главной карта и полоска снизу, всё остальное обычные страницы на весь экран ----------
 const homeP = () => (document.body.dataset.page || 'home') === 'home';
-const SH = { at: 'peek', y: 0, el: $('#sheet'), set(k) { this.at = k; this.el.dataset.at = k; document.body.classList.toggle('page', k === 'full'); this.y = k === 'full' ? 0 : innerHeight - $('#tabs').offsetHeight - 60; } };
-{ let y0 = null; SH.el.addEventListener('touchstart', e => { y0 = SH.at === 'peek' ? e.touches[0].clientY : null; }, { passive: true }); SH.el.addEventListener('touchend', e => { if (y0 !== null && y0 - e.changedTouches[0].clientY > 24) SH.set('full'); y0 = null; });
-  panel.addEventListener('click', e => { if (phone.matches && homeP() && SH.at === 'peek') { e.preventDefault(); e.stopPropagation(); SH.set('full'); } }, true); $('#grip').onclick = () => SH.set('full');
+const SH = { at: 'peek', y: 0, el: $('#sheet'), set(k) { clearTimeout(this.tm); this.el.classList.remove('drag', 'slide'); this.el.style.cssText = ''; if (k === 'peek' && this.at !== k && phone.matches) panel.scrollTop = 0; this.at = k; this.el.dataset.at = k; document.body.classList.toggle('page', k === 'full'); this.y = k === 'full' ? 0 : this.max(); },
+  max: () => innerHeight - $('#tabs').offsetHeight - 60, move(y) { this.el.classList.add('drag'); document.body.classList.remove('page'); this.el.style.cssText = `transform:translateY(${y}px);--k:${1 - y / this.max()}`; },
+  slide(k) { const s = this.el.classList; if (!phone.matches || matchMedia('(prefers-reduced-motion:reduce)').matches) return this.set(k); if (s.contains('slide')) return; if (!s.contains('drag')) this.move(this.at === 'full' ? 0 : this.max()); this.el.offsetHeight; s.add('slide'); this.move(k === 'full' ? 0 : this.max()); this.to = k; this.tm = setTimeout(() => this.set(k), 230); } };
+{ let g = null, done = 0; const on = (n, f, o) => SH.el.addEventListener(n, f, o), end = e => { if (!g) return; const { on, y, y0, v } = g, k = SH.at; g = null; if (!on) return; done = Date.now(); const d = y - y0, far = Math.abs(d) > 110, go = e.type === 'touchend' && (k === 'peek' ? d < 0 && v < .2 && (far || v < -.3) : d > 0 && v > -.2 && (far || v > .3)); SH.slide(go ? (k === 'peek' ? 'full' : 'peek') : k); };
+  on('touchstart', e => { if (e.touches.length > 1) return end(e); if (SH.el.classList.contains('slide')) SH.set(SH.to); const c = e.touches[0]; g = phone.matches && homeP() && (SH.at === 'peek' || panel.scrollTop <= 0 || e.target.closest('#grip')) ? { x: c.clientX, y: c.clientY, y0: c.clientY, t: e.timeStamp, v: 0 } : null; }, { passive: true });
+  on('touchmove', e => { if (!g) return; const c = e.touches[0], dy = c.clientY - g.y0, dx = c.clientX - g.x, up = SH.at === 'peek'; // тянем шторку, только если палец идёт вдоль неё и список уже в самом верху
+    if (!g.on) { if (Math.hypot(dx, dy) < 5) return; if (Math.abs(dx) > Math.abs(dy) || (up ? dy > 0 : dy < 0) || !e.cancelable) { g = null; return; } g.on = true; }
+    e.preventDefault(); const dt = e.timeStamp - g.t; if (dt > 0) g.v = .6 * (c.clientY - g.y) / dt + .4 * g.v; g.y = c.clientY; g.t = e.timeStamp; SH.move(Math.max(0, Math.min(SH.max(), (up ? SH.max() : 0) + dy))); }, { passive: false });
+  on('touchend', e => { if (g?.on && e.timeStamp - g.t > 90) g.v = 0; end(e); }); on('touchcancel', end); on('click', e => { if (Date.now() - done < 300) { e.preventDefault(); e.stopPropagation(); } }, true);
+  panel.addEventListener('click', e => { if (phone.matches && homeP() && SH.at === 'peek') { e.preventDefault(); e.stopPropagation(); SH.slide('full'); } }, true); $('#grip').onclick = () => SH.slide(SH.at === 'full' ? 'peek' : 'full');
   panel.addEventListener('focusin', e => { if (phone.matches && SH.at !== 'full' && e.target.matches(':focus-visible')) SH.set('full'); }); addEventListener('resize', () => SH.set(SH.at)); SH.set('peek');
-  $('#tabs').addEventListener('click', e => { const a = e.target.closest('a'); if (!a || a.hash !== (location.hash || '#/')) return; if (a.hash === '#/') SH.set('peek'); else panel.scrollTo({ top: 0, behavior: 'smooth' }); }); }
+  $('#tabs').addEventListener('click', e => { const a = e.target.closest('a'); if (!a || a.hash !== (location.hash || '#/')) return; if (a.hash === '#/') SH.slide('peek'); else panel.scrollTo({ top: 0, behavior: 'smooth' }); }); }
 const seg = k => `<nav class="seg">${[['feed', 'feedS'], ['trips', 'trips'], ['top', 'topS']].map(([a, n]) => `<a href="#/${a}" ${a === k ? 'aria-current="page"' : ''}>${t(n)}</a>`).join('')}</nav>`;
 let want = null, was = {}; // want: что показать на карте; was: где человек остановился в списке до страницы места
 let last;
 const go = h => { location.hash = '#/' + h; };
 let seq = 0; // если пока грузили экран, человек ушёл на другой, рисуем тот, где он сейчас
 async function route(quiet) { const n = ++seq, at0 = location.hash; await route1(quiet); if (n !== seq && location.hash !== at0) await route(true); }
-async function route1(quiet) { const [, a, b] = location.hash.split('/'); if (!quiet && a === 'place' && last !== 'place') was = { h: was.now ?? '', y: panel.scrollTop, at: SH.at }; was.now = location.hash; if (!quiet) { panel.scrollTop = 0; closeM(); } if (a !== 'place') extra.clearLayers(); const back = !quiet && last === 'place' && a !== 'place' ? was : null; if (!a && back && !want && !phone.matches) focus(from.ll, 8); last = a; document.body.dataset.page = a || 'home'; if (!quiet) SH.set(!a ? (back?.h === location.hash && back.at === 'full' && !want ? 'full' : 'peek') : 'full'); if (!a && want) { focus(...want); want = null; } chrome(); try { if (a === 'place') await placePage(+b, quiet); else if (pages[a]) await pages[a](); else await home(); if (back?.h === location.hash) for (let i = 0, h = location.hash; i < 20 && h === location.hash && Math.abs(panel.scrollTop - back.y) > 2; i++) { panel.scrollTop = back.y; if (Math.abs(panel.scrollTop - back.y) > 2) await new Promise(r => setTimeout(r, 80)); } /* список догружается */ } catch (e) { if (e.net) panel.innerHTML = `<p class="empty">${en('net')}</p>`; else { fail(e); if (a) panel.innerHTML = `<p class="empty">${en(e.message)}</p>`; } } }
+async function route1(quiet) { const [, a, b] = location.hash.split('/'); if (!quiet && a === 'place' && last !== 'place') was = { h: was.now ?? '', y: panel.scrollTop, at: SH.at }; was.now = location.hash; if (!quiet) { panel.scrollTop = 0; closeM(); map.closePopup(); if (pick) endPick(); } if (a !== 'place') extra.clearLayers(); const back = !quiet && last === 'place' && a !== 'place' ? was : null; if (!a && back && !want && !phone.matches) focus(from.ll, 8); last = a; document.body.dataset.page = a || 'home'; if (!quiet) SH.set(!a ? (back?.h === location.hash && back.at === 'full' && !want ? 'full' : 'peek') : 'full'); if (!a && want) { focus(...want); want = null; } chrome(); try { if (a === 'place') await placePage(+b, quiet); else if (pages[a]) await pages[a](); else await home(); if (back?.h === location.hash) for (let i = 0, h = location.hash; i < 20 && h === location.hash && Math.abs(panel.scrollTop - back.y) > 2; i++) { panel.scrollTop = back.y; if (Math.abs(panel.scrollTop - back.y) > 2) await new Promise(r => setTimeout(r, 80)); } /* список догружается */ } catch (e) { if (e.net) panel.innerHTML = `<p class="empty">${en('net')}</p>`; else { fail(e); if (a) panel.innerHTML = `<p class="empty">${en(e.message)}</p>`; } } }
 addEventListener('hashchange', () => route());
 
 // ---------- очередь без связи ----------
@@ -257,4 +290,4 @@ const qAdd = b => qtx('readwrite', s => s.add(b)), qAll = () => qtx('readonly', 
 let fl = false; async function flush() { if (fl || !me) return; fl = true; try { const keys = await qtx('readonly', s => s.getAllKeys()), v = await qAll(); let n = 0; for (let i = 0; i < v.length; i++) { if (v[i].who !== me.id) continue; try { await api('report', v[i]); n++; } catch (e) { if (e.net || ['too_many', 'login', 'server', 'x'].includes(e.message)) break; fail(e); } await qtx('readwrite', s => s.delete(keys[i])); } if (n) { toast(t('sent')); refresh(); } } catch (e) { console.warn(e); } finally { fl = false; } }
 addEventListener('online', async () => { try { setMe((await api('me')).me); chrome(); await flush(); await loadMap(); } catch { } });
 
-(async () => { chrome(); legend(); if (!store.get('tapped', 0)) $('#pick').insertAdjacentHTML('afterend', `<div id="hint">${I('pin')}${t('tapHint')}</div>`); focus(from.ll, 8); try { const j = await api('me'); setMe(j.me); demo = j.demo; } catch (e) { if (e.net) me = store.get('me', null); toast(t('offline')); chrome(); } loadMap().catch(e => fail(e)); await route(); flush(); if ('serviceWorker' in navigator && !POKAZ) navigator.serviceWorker.register('sw.js').catch(() => { }); setInterval(() => { if (!document.hidden) loadMap().catch(() => { }); }, 12e4); })();
+(async () => { chrome(); legend(); if (!store.get('held', 0)) { $('#pick').insertAdjacentHTML('afterend', `<div id="hint">${I('pin')}${t('tapHint')}</div>`); setTimeout(() => $('#hint')?.remove(), 7000); } focus(from.ll, 8); try { const j = await api('me'); setMe(j.me); demo = j.demo; } catch (e) { if (e.net) me = store.get('me', null); toast(t('offline')); chrome(); } loadMap().catch(e => fail(e)); await route(); flush(); if ('serviceWorker' in navigator && !POKAZ) navigator.serviceWorker.register('sw.js').catch(() => { }); setInterval(() => { if (!document.hidden) loadMap().catch(() => { }); }, 12e4); })();
