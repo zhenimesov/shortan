@@ -1,0 +1,12 @@
+// Разбор ответа MET Norway. Общий для сервера и показа на GitHub Pages
+const DAY = 864e5, H1 = 36e5, now = () => Date.now(), dayStart = t => Math.floor((t + 5 * H1) / DAY) * DAY - 5 * H1;
+// Восход и закат по обычной астрономической формуле
+function sun(day, la, lo) { const r = Math.PI / 180, n = Math.round((day + DAY / 2 - Date.UTC(2000, 0, 1, 12)) / DAY), J = n - lo / 360, M = (357.5291 + .98560028 * J) % 360, C = 1.9148 * Math.sin(M * r) + .02 * Math.sin(2 * M * r) + .0003 * Math.sin(3 * M * r), l = (M + C + 282.9372) % 360, noon = J + .0053 * Math.sin(M * r) - .0069 * Math.sin(2 * l * r), d = Math.asin(Math.sin(l * r) * Math.sin(23.44 * r)), w = Math.acos((Math.sin(-.833 * r) - Math.sin(la * r) * Math.sin(d)) / (Math.cos(la * r) * Math.cos(d))) / r / 360, ts = x => Date.UTC(2000, 0, 1, 12) + x * DAY; return { up: ts(noon - w), down: ts(noon + w) }; }
+export function parseMet(j, a, o, old) {
+  const alt = j.geometry.coordinates[2] || 0, S = j.properties.timeseries.map((x, i, l) => { const d = x.data.instant.details, n1 = x.data.next_1_hours, n6 = x.data.next_6_hours; return { t: Date.parse(x.time), c: d.air_temperature, w: d.wind_speed, d: d.wind_from_direction, p: Math.round(d.air_pressure_at_sea_level * Math.exp(-alt / (29.27 * (d.air_temperature + 273.15 + alt * .00325))) * .75006), hour: !!n1, rain: (n1 || n6)?.details.precipitation_amount || 0, hi: n1 ? null : n6?.details.air_temperature_max, lo: n1 ? null : n6?.details.air_temperature_min }; });
+  // Прошедшие часы служба не отдаёт, поэтому помним их сами двое суток
+  const hours = [...(old || []).filter(x => x.t < S[0].t && x.t > now() - 2 * DAY), ...S], days = [], d0 = dayStart(now());
+  for (let i = 0; i < 5; i++) { const t = d0 + i * DAY, l = hours.filter(x => x.t >= t && x.t < t + DAY); if (!l.length) break; const m = l.reduce((x, y) => y.w > x.w ? y : x), rain = l.filter(x => x.t > now() - H1).reduce((x, y) => x + y.rain, 0), hi = Math.max(...l.flatMap(x => [x.c, x.hi ?? x.c])), lo = Math.min(...l.flatMap(x => [x.c, x.lo ?? x.c])), p = Math.round(l.reduce((x, y) => x + y.p, 0) / l.length); days.push({ t, hi, lo, w: m.w, d: m.d, rain, snow: rain >= .3 && (hi + lo) / 2 < 0, p, dp: i ? p - days[i - 1].p : l.at(-1).p - l[0].p, ...sun(t, +a, +o) }); }
+  return { days, hours };
+}
+export function nowOf(v) { const at = t => v.hours.reduce((x, y) => Math.abs(y.t - t) < Math.abs(x.t - t) ? y : x), n = at(now()); return { c: n.c, w: n.w, p: n.p, dp: at(now() + 6 * H1).p - n.p }; }
